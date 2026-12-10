@@ -44,7 +44,7 @@ Flow:
 2. The probe waits for startup handlers and an RPC readiness response. Startup errors or a 60-second timeout block reload; warnings are reported without blocking it. The probe is closed after every outcome, including cancellation.
 3. If startup succeeds, the tool queues one internal `/pi-reload-self-run ...` command. On Pi’s public `agent_settled` event, the extension dispatches it with `expandPromptTemplates: true`.
 4. The command checks startup again immediately before `ctx.reload()`, so a change made while the agent was settling cannot bypass the check. Direct calls to the internal command use the same check.
-5. After a successful reload, the reloaded extension sends the next action as a follow-up user message.
+5. After a successful reload, the reloaded extension sends the next action as a visible `pi-reload-self-continuation` custom message and starts the follow-up turn.
 
 The tool's first result is a scheduling receipt, not proof that Pi reloaded. After the final startup check, a tool-initiated reload gets one saved outcome linked to its original visible call. Nested calls use the outer tool's real execution identity. Stereo View shows the outcome beside that call without a second card in Conversation; the original receipt and chronological session history stay unchanged.
 

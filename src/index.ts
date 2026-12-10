@@ -98,7 +98,10 @@ export async function registerReloadSelf(pi: ExtensionAPI, check: StartupCheck):
     const continuation = takeContinuationPrompt();
     if (continuation && (!continuation.outcome || (event.reason === "reload" && ownsBranch(continuation.outcome, ctx)))) {
       if (continuation.outcome) publishReloadOutcome(pi, continuation.outcome);
-      pi.sendUserMessage(continuation.prompt, { deliverAs: "followUp" });
+      pi.sendMessage(
+        { customType: "pi-reload-self-continuation", content: continuation.prompt, display: true },
+        { triggerTurn: true, deliverAs: "followUp" },
+      );
     }
   });
 
