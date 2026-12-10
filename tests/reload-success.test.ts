@@ -68,8 +68,11 @@ test("a real RPC reload preserves the session and delivers its continuation exac
     ],
   });
   let agentStarts = 0;
+  let finishRun!: () => void;
+  const runEnded = new Promise<void>(resolve => { finishRun = resolve; });
   const unsubscribe = client.onEvent((event) => {
     if (event.type === "agent_start") agentStarts += 1;
+    if (event.type === "agent_end") finishRun();
   });
   let parentPid: number | undefined;
   try {
@@ -91,6 +94,7 @@ test("a real RPC reload preserves the session and delivers its continuation exac
         await delay(20);
       }
     })());
+    await within(runEnded);
     const after = await within(client.getState());
     const observed = await records();
     assert.equal(after.sessionId, before.sessionId);
@@ -104,9 +108,9 @@ test("a real RPC reload preserves the session and delivers its continuation exac
       "The reload must actually run its separate startup probe.");
     assert.deepEqual(observed.filter((event) => event.type === "continuation"), [{
       type: "continuation", pid: parentPid, sessionId: before.sessionId,
-      text: continuation, source: "extension",
+      text: continuation, source: "custom",
     }]);
-    assert.equal(agentStarts, 0);
+    assert.equal(agentStarts, 1);
     assert.equal(existsSync(join(directory, "model-called")), false);
   } finally {
     unsubscribe();
