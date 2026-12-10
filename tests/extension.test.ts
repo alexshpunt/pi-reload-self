@@ -44,6 +44,7 @@ async function loadExtension(check: StartupCheck = async (ctx) => ({
   }> = [];
   const handlers = new Map<string, Array<(...args: never[]) => unknown>>();
   const messages: unknown[] = [];
+  const messageOptions: unknown[] = [];
   const entries: Array<{ customType: string; data: any }> = [];
   const sessionManager = {
     getSessionId: () => "fixture-session",
@@ -54,7 +55,7 @@ async function loadExtension(check: StartupCheck = async (ctx) => ({
   const fakePi = {
     registerEntryRenderer() {},
     appendEntry(customType: string, data: any) { entries.push({ customType, data }); },
-    sendMessage(message: unknown) { messages.push(message); },
+    sendMessage(message: unknown, options?: unknown) { messages.push(message); messageOptions.push(options); },
     registerCommand(name: string, command: RegisteredCommand) {
       commands.set(name, { ...command, handler: (args, ctx) => command.handler(args, Object.assign({ sessionManager }, ctx)) });
     },
@@ -77,7 +78,7 @@ async function loadExtension(check: StartupCheck = async (ctx) => ({
 
   await registerReloadSelf(fakePi as never, check);
 
-  return { commands, tools, sentUserMessages, handlers, messages, entries };
+  return { commands, tools, sentUserMessages, handlers, messages, messageOptions, entries };
 }
 
 test("registers reload_pi tool and internal command", async () => {
@@ -182,7 +183,7 @@ test("internal command handles invalid payload when ui is unavailable", async ()
 });
 
 test("internal command reloads and session_start sends the continuation", async () => {
-  const { commands, sentUserMessages, handlers } = await loadExtension();
+  const { commands, sentUserMessages, handlers, messages, messageOptions } = await loadExtension();
   const command = commands.get("pi-reload-self-run");
   assert.ok(command);
 
@@ -198,9 +199,11 @@ test("internal command reloads and session_start sends the continuation", async 
   assert.deepEqual(events, ["reload"]);
   assert.deepEqual(sentUserMessages, []);
   await handlers.get("session_start")?.[0]?.({} as never, {} as never);
-  assert.deepEqual(sentUserMessages, [
-    { content: "continue after reload", options: { deliverAs: "followUp" } },
-  ]);
+  assert.deepEqual(sentUserMessages, []);
+  assert.deepEqual(messages, [{ customType: "pi-reload-self-continuation", content: "continue after reload", display: true }]);
+  assert.deepEqual(messageOptions, [{ triggerTurn: true, deliverAs: "followUp" }]);
+  await handlers.get("session_start")?.[0]?.({} as never, {} as never);
+  assert.equal(messages.length, 1);
 });
 
 test("internal command accepts copied command text", async () => {
@@ -343,7 +346,7 @@ test("a run starting during the final probe defers reload without losing its con
   let idle = true;
   let checks = 0;
   let reloads = 0;
-  const { commands, handlers, sentUserMessages } = await loadExtension(async () => {
+  const { commands, handlers, sentUserMessages, messages } = await loadExtension(async () => {
     checks += 1;
     if (checks === 1) idle = false;
     return { ok: true, cwd: "/session/current", reason: "ready", diagnostics: [] };
@@ -359,11 +362,11 @@ test("a run starting during the final probe defers reload without losing its con
   await command.handler(sentUserMessages[0].content, context);
   assert.equal(reloads, 1);
   await handlers.get("session_start")![0]({} as never, {} as never);
-  assert.deepEqual(sentUserMessages[1], {
-    content: "continue exactly once", options: { deliverAs: "followUp" },
+  assert.deepEqual(messages[0], {
+    customType: "pi-reload-self-continuation", content: "continue exactly once", display: true,
   });
   await handlers.get("agent_settled")![0]({} as never, { isIdle: () => true } as never);
-  assert.equal(sentUserMessages.length, 2);
+  assert.equal(sentUserMessages.length, 1);
 });
 
 for (const nested of [false, true]) {
@@ -392,7 +395,9 @@ for (const nested of [false, true]) {
     assert.equal(fixture.entries[0].data.status, "reloaded");
     assert.equal((fixture.messages[0] as any).details.toolCallId, "reload-leaf");
     assert.equal((fixture.messages[0] as any).display, false);
-    assert.deepEqual(fixture.sentUserMessages.slice(1).map(message => message.content), ["original continuation"]);
+    assert.equal(fixture.sentUserMessages.length, 1);
+    assert.deepEqual(fixture.messages[1], { customType: "pi-reload-self-continuation", content: "original continuation", display: true });
+    assert.deepEqual(fixture.messageOptions[1], { triggerTurn: true, deliverAs: "followUp" });
   });
 }
 
@@ -426,7 +431,7 @@ test("ordinary direct commands do not acquire a tool owner or completion entry",
   });
   await fixture.handlers.get("session_start")![0]({} as never, {} as never);
   assert.deepEqual(fixture.entries, []);
-  assert.deepEqual(fixture.messages, []);
+  assert.deepEqual(fixture.messages, [{ customType: "pi-reload-self-continuation", content: "user command", display: true }]);
 });
 
 test("a consumed or fabricated request cannot reload again or borrow an owner", async () => {

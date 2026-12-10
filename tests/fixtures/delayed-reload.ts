@@ -15,6 +15,10 @@ export default async function delayedReloadFixture(pi: ExtensionAPI): Promise<vo
   const record = (data: unknown) => appendFileSync(join(process.env.RELOAD_RECORD_DIR!, "events.jsonl"), JSON.stringify(data) + "\n");
   pi.on("session_start", (event, ctx) => record({ type: "start", reason: event.reason, sessionId: ctx.sessionManager.getSessionId() }));
   pi.on("input", event => { record({ type: "input", text: event.text }); });
+  pi.on("before_agent_start", event => {
+    record({ type: "before_agent_start", messageType: event.messageType });
+  });
+  pi.on("agent_start", () => record({ type: "agent_start" }));
   pi.registerTool({
     name: "nested_reload", label: "Nested reload", description: "Call the reload tool through the real nested execution API.",
     parameters: Type.Object({}),

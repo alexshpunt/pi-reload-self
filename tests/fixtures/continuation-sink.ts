@@ -10,12 +10,12 @@ export default function continuationSink(pi: ExtensionAPI): void {
       cwd: ctx.cwd, reason: event.reason,
     }) + "\n");
   });
-  pi.on("input", (event, ctx) => {
-    if (event.text !== process.env.RELOAD_CONTINUATION) return { action: "continue" };
+  pi.on("before_agent_start", (event, ctx) => {
+    if (event.messageType !== "custom" || event.message.customType !== "pi-reload-self-continuation") return;
     appendFileSync(records, JSON.stringify({
       type: "continuation", pid: process.pid, sessionId: ctx.sessionManager.getSessionId(),
-      text: event.text, source: event.source,
+      text: event.message.content, source: event.messageType,
     }) + "\n");
-    return { action: "handled" };
   });
+  pi.on("turn_start", (_event, ctx) => ctx.abort());
 }

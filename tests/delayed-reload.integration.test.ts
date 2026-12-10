@@ -46,7 +46,23 @@ for (const scenario of ["direct", "nested", "blocked"] as const) {
     assert.equal(lastRequest.split(scenario === "blocked" ? "delayed-probe-diagnostic-marker" : "Pi reloaded.").length - 1, 1);
     const records = (await readFile(join(directory, "events.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
     assert.equal(records.filter(event => event.type === "start" && event.reason === "reload").length, scenario === "blocked" ? 0 : 1);
-    assert.equal(records.filter(event => event.type === "input" && event.text === "CONTINUATION_EXACT_TEXT").length, scenario === "blocked" ? 0 : 1);
+    assert.equal(records.filter(event => event.type === "input" && event.text === "CONTINUATION_EXACT_TEXT").length, 0);
+    const continuations = branch.filter(entry => entry.type === "custom_message" && entry.customType === "pi-reload-self-continuation");
+    if (scenario === "blocked") {
+      assert.equal(continuations.length, 0);
+      assert.equal(records.filter(event => event.type === "before_agent_start" && event.messageType === "custom").length, 1);
+    } else {
+      assert.equal(continuations.length, 1);
+      assert.equal(continuations[0].display, true);
+      assert.equal(continuations[0].content, "CONTINUATION_EXACT_TEXT");
+      assert.ok(branch.indexOf(continuations[0]) > branch.indexOf(outcomes[0]));
+      assert.equal(branch.filter(entry => entry.type === "message" && entry.message.role === "user").length, 1);
+      assert.equal(records.filter(event => event.type === "before_agent_start" && event.messageType === "custom").length, 1);
+      assert.equal(records.filter(event => event.type === "agent_start").length, 2);
+      const messages = result.providerRequests.at(-1)!.messages as Array<{ role: string; content: unknown }>;
+      const lastUser = messages.filter(message => message.role === "user").at(-1);
+      assert.ok(JSON.stringify(lastUser?.content).includes("CONTINUATION_EXACT_TEXT"));
+    }
     const rendered = await readFile(result.artifacts.tuiRenderedOutput, "utf8");
     assert.match(rendered, scenario === "blocked" ? /Reload blocked/ : /Pi reloaded/);
     assert.doesNotMatch(rendered, /delayed-probe-diagnostic-marker/);
