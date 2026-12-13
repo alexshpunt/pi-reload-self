@@ -18,6 +18,8 @@ import {
   getInitialLaunchCwd,
   storeCancelledOutcomes,
   storeContinuationPrompt,
+  storeEventReloadOutcome,
+  takeEventReloadOutcome,
   storePendingReloadCommand,
   takeCancelledOutcomes,
   takeContinuationPrompt,
@@ -26,6 +28,9 @@ import {
 
 const COMMAND_NAME = "pi-reload-self-run";
 const TOOL_NAME = "reload_pi";
+const EVENT_COMMAND = "pi-reload-self-event";
+type EventReply = { status: "reloading" | "pending" | "busy" } | { status: "blocked"; diagnostics: string[] };
+type EventRequest = { requestId: string; accept: () => void; reply: (outcome: EventReply) => void };
 
 /** Startup gate shared by the tool and direct command paths. */
 export type StartupCheck = (ctx: ExtensionContext, signal: AbortSignal) => Promise<StartupProbeResult>;
@@ -41,6 +46,21 @@ export async function registerReloadSelf(pi: ExtensionAPI, check: StartupCheck):
   let lifetime = new AbortController();
   let generation = 0;
   let checking = false;
+  let currentContext: ExtensionContext | undefined;
+  let eventRequest: { request: EventRequest; token: string; replied: boolean; sessionId: string; dispatched: boolean } | undefined;
+  const emitEventOutcome = (requestId: string, status: "reloaded" | "blocked" | "cancelled", diagnostics?: string[]) => {
+    pi.events.emit("pi-reload-self:outcome", { requestId, status, ...(diagnostics ? { diagnostics } : {}) });
+  };
+  const replyEvent = (state: NonNullable<typeof eventRequest>, outcome: EventReply) => {
+    if (!state.replied) { state.replied = true; state.request.reply(outcome); }
+  };
+  const cancelEvent = () => {
+    const state = eventRequest;
+    if (!state) return;
+    eventRequest = undefined;
+    replyEvent(state, { status: "blocked", diagnostics: ["Reload request cancelled: session changed."] });
+    emitEventOutcome(state.request.requestId, "cancelled");
+  };
   const roots = new Map<string, string>();
   const requests = new Map<string, ReloadOrigin>();
   registerReloadOutcomeRenderer(pi);
@@ -68,7 +88,47 @@ export async function registerReloadSelf(pi: ExtensionAPI, check: StartupCheck):
     return result;
   };
 
+  const dispatchEvent = (state: NonNullable<typeof eventRequest>) => {
+    if (state.dispatched) return;
+    state.dispatched = true;
+    pi.sendUserMessage(`/${EVENT_COMMAND} ${state.token}`, { deliverAs: "followUp", expandPromptTemplates: true });
+  };
+  const unsubscribeEvent = pi.events.on("pi-reload-self:request", data => {
+    const request = data as Partial<EventRequest> | null;
+    if (!request || typeof request.requestId !== "string" || typeof request.accept !== "function" || typeof request.reply !== "function") return;
+    request.accept();
+    const valid = request as EventRequest;
+    const ctx = currentContext;
+    if (!ctx || checking || eventRequest || hasPendingReloadCommand()) {
+      valid.reply({ status: "busy" });
+      emitEventOutcome(valid.requestId, "cancelled");
+      return;
+    }
+    const state = { request: valid, token: randomUUID(), replied: false, dispatched: false, sessionId: ctx.sessionManager.getSessionId() };
+    eventRequest = state;
+    if (!ctx.isIdle()) replyEvent(state, { status: "pending" });
+    checking = true;
+    void (async () => {
+      let result: StartupProbeResult;
+      try { result = await checkStartup(ctx, new AbortController().signal); }
+      finally { checking = false; }
+      if (eventRequest !== state) return;
+      if (!result.ok) {
+        eventRequest = undefined;
+        replyEvent(state, { status: "blocked", diagnostics: result.diagnostics });
+        emitEventOutcome(valid.requestId, result.reason === "cancelled" ? "cancelled" : "blocked", result.diagnostics);
+      } else if (!ctx.isIdle()) {
+        replyEvent(state, { status: "pending" });
+      } else {
+        dispatchEvent(state);
+      }
+    })();
+  });
+
   pi.on("session_shutdown", async event => {
+    unsubscribeEvent();
+    cancelEvent();
+    currentContext = undefined;
     lifetime.abort();
     // An unconsumed request can never run after its runtime is replaced. The
     // next runtime reports its cancellation only if it still owns the origin.
@@ -77,6 +137,7 @@ export async function registerReloadSelf(pi: ExtensionAPI, check: StartupCheck):
     }
   });
   pi.on("session_tree", () => {
+    cancelEvent();
     lifetime.abort();
     lifetime = new AbortController();
     generation += 1;
@@ -85,6 +146,13 @@ export async function registerReloadSelf(pi: ExtensionAPI, check: StartupCheck):
     clearPendingReloadCommand();
   });
   pi.on("session_start", async (event, ctx) => {
+    cancelEvent();
+    currentContext = ctx;
+    const eventOutcome = takeEventReloadOutcome();
+    if (eventOutcome) {
+      emitEventOutcome(eventOutcome.requestId,
+        event.reason === "reload" && eventOutcome.sessionId === ctx.sessionManager.getSessionId() ? "reloaded" : "cancelled");
+    }
     lifetime.abort();
     lifetime = new AbortController();
     generation += 1;
@@ -107,6 +175,7 @@ export async function registerReloadSelf(pi: ExtensionAPI, check: StartupCheck):
 
   pi.on("agent_settled", async (_event, ctx) => {
     if (!ctx.isIdle()) return;
+    if (eventRequest && !checking) dispatchEvent(eventRequest);
 
     const command = takePendingReloadCommand();
     if (!command) return;
@@ -115,6 +184,46 @@ export async function registerReloadSelf(pi: ExtensionAPI, check: StartupCheck):
     // dispatches slash commands before queueing messages, so sending from the
     // tool would invoke ctx.reload() while that tool's run is still active.
     pi.sendUserMessage(command, { deliverAs: "followUp", expandPromptTemplates: true });
+  });
+
+  pi.registerCommand(EVENT_COMMAND, {
+    description: "Internal command for an event-requested safe reload",
+    handler: async (args: string, ctx: ExtensionCommandContext) => {
+      const state = eventRequest;
+      if (!state || args.trim() !== state.token) return;
+      state.dispatched = false;
+      if (!ctx.isIdle()) {
+        replyEvent(state, { status: "pending" });
+        return;
+      }
+      if (checking) return;
+      checking = true;
+      try {
+        const result = await checkStartup(ctx, new AbortController().signal);
+        if (eventRequest !== state) return;
+        if (!result.ok) {
+          eventRequest = undefined;
+          replyEvent(state, { status: "blocked", diagnostics: result.diagnostics });
+          emitEventOutcome(state.request.requestId, result.reason === "cancelled" ? "cancelled" : "blocked", result.diagnostics);
+          return;
+        }
+        if (!ctx.isIdle()) {
+          replyEvent(state, { status: "pending" });
+          return;
+        }
+        storeEventReloadOutcome({ requestId: state.request.requestId, sessionId: state.sessionId });
+        eventRequest = undefined;
+        replyEvent(state, { status: "reloading" });
+        try {
+          await ctx.reload();
+        } catch {
+          takeEventReloadOutcome();
+          emitEventOutcome(state.request.requestId, "cancelled");
+        }
+      } finally {
+        checking = false;
+      }
+    },
   });
 
   pi.registerCommand(COMMAND_NAME, {
@@ -138,7 +247,7 @@ export async function registerReloadSelf(pi: ExtensionAPI, check: StartupCheck):
         ctx.ui?.notify("pi-reload-self: reload request no longer belongs to this session branch", "warning");
         return;
       }
-      if (checking) {
+      if (checking || eventRequest) {
         ctx.ui?.notify("pi-reload-self: a startup check is already running", "warning");
         return;
       }
@@ -205,7 +314,7 @@ export async function registerReloadSelf(pi: ExtensionAPI, check: StartupCheck):
         sessionId: ctx.sessionManager.getSessionId(),
         anchorId: ctx.sessionManager.getLeafId(),
       };
-      if (checking || hasPendingReloadCommand()) {
+      if (checking || eventRequest || hasPendingReloadCommand()) {
         return {
           content: [{ type: "text", text: "Reload already queued or being checked; the existing continuation is unchanged." }],
           details: { queued: false, reason: "already-queued" },
