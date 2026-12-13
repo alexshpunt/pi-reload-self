@@ -58,6 +58,20 @@ The probe runs extension startup handlers, so those handlers can repeat their ex
 
 The extension reloads in place; it does not create a new session. The pending command is consumed once at `agent_settled`. A replaced or reloaded runtime never carries it forward; tool-scheduled requests are cancelled as described above. The command handoff uses Pi's public command-dispatch API; no Pi internal modules are patched and no manual editor submission is required.
 
+## Requests from other extensions
+
+Extensions can request a checked reload without a continuation or model turn:
+
+```ts
+pi.events.emit("pi-reload-self:request", {
+  requestId: "unique-request-id",
+  accept: () => { /* called synchronously if the receiver is present */ },
+  reply: outcome => { /* reloading, pending, blocked, or busy */ },
+});
+```
+
+The `reply` callback is called once. `pending` means the request will wait for the current agent run to settle; `blocked` includes startup `diagnostics`. A separate `pi-reload-self:outcome` event carries `{ requestId, status, diagnostics? }`, where status is `reloaded`, `blocked`, or `cancelled`. Listen before emitting and keep the listener registered in the new runtime to observe a successful reload. The request creates no session message and starts no model turn. As with `reload_pi`, startup is checked again immediately before reloading.
+
 ## Compatibility
 
 Requires Pi `>=1.3.0`, including support for returning a failed tool result with structured diagnostics.

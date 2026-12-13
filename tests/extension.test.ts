@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createEventBus } from "@earendil-works/pi-coding-agent";
 
 import { registerReloadSelf, type StartupCheck } from "../src/index.ts";
 import { encodeReloadPayload } from "../src/payload.ts";
@@ -53,6 +54,7 @@ async function loadExtension(check: StartupCheck = async (ctx) => ({
   };
 
   const fakePi = {
+    events: createEventBus(),
     registerEntryRenderer() {},
     appendEntry(customType: string, data: any) { entries.push({ customType, data }); },
     sendMessage(message: unknown, options?: unknown) { messages.push(message); messageOptions.push(options); },
