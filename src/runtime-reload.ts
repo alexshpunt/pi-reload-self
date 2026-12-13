@@ -9,6 +9,7 @@ const CONTINUATION_SLOT = "__piReloadSelfContinuationPrompt";
 const OUTCOME_SLOT = "__piReloadSelfOutcome";
 const PENDING_COMMAND_SLOT = "__piReloadSelfPendingCommand";
 const CANCELLED_SLOT = "__piReloadSelfCancelledOutcomes";
+const EVENT_OUTCOME_SLOT = "__piReloadSelfEventOutcome";
 const LAUNCH_CWD_SLOT = "__piReloadSelfLaunchCwd";
 
 interface ReloadSelfGlobalState {
@@ -16,6 +17,7 @@ interface ReloadSelfGlobalState {
   [OUTCOME_SLOT]?: ReloadOutcome;
   [PENDING_COMMAND_SLOT]?: string;
   [CANCELLED_SLOT]?: ReloadOutcome[];
+  [EVENT_OUTCOME_SLOT]?: { requestId: string; sessionId: string };
   [LAUNCH_CWD_SLOT]?: string;
 }
 
@@ -41,6 +43,17 @@ export function takeContinuationPrompt(): ReloadContinuation | undefined {
   delete state[CONTINUATION_SLOT];
   delete state[OUTCOME_SLOT];
   return prompt === undefined ? undefined : { prompt, outcome };
+}
+
+export function storeEventReloadOutcome(outcome: { requestId: string; sessionId: string }): void {
+  globalState()[EVENT_OUTCOME_SLOT] = outcome;
+}
+
+export function takeEventReloadOutcome(): { requestId: string; sessionId: string } | undefined {
+  const state = globalState();
+  const outcome = state[EVENT_OUTCOME_SLOT];
+  delete state[EVENT_OUTCOME_SLOT];
+  return outcome;
 }
 
 /** Hand requests invalidated by a runtime shutdown to the next runtime, which alone can report them. */
